@@ -271,21 +271,19 @@ private func channelCount(_ id: AudioObjectID, _ scope: AudioObjectPropertyScope
 
 // MARK: - Meter
 
-// Nilai yang berubah tiap 0,1 detik. Dipisah dari EngineController supaya
+// Level meter yang berubah tiap 0,1 detik. Dipisah dari EngineController supaya
 // hanya bagian yang menampilkan meter yang dihitung ulang, bukan seluruh jendela.
 final class Meters: ObservableObject {
     @Published var inDB: [Float] = []
     @Published var outDB: [Float] = []
     @Published var inHold: [Float] = []
     @Published var outHold: [Float] = []
+}
+
+// Lampu clip. Jarang berubah, jadi tidak ikut dihitung ulang setiap tick meter.
+final class ClipLights: ObservableObject {
     @Published var inClip: [Bool] = []
     @Published var outClip: [Bool] = []
-    @Published var callbacks: UInt64 = 0
-    @Published var dropouts: UInt64 = 0
-    @Published var bufferFrames: UInt32 = 0
-    @Published var sampleRate: Double = 0
-    @Published var inputLatencyFrames: UInt32 = 0
-    @Published var outputLatencyFrames: UInt32 = 0
 
     func clearClip(input: Int?, output: Int?) {
         if let i = input, i < inClip.count { inClip[i] = false }
@@ -293,10 +291,25 @@ final class Meters: ObservableObject {
     }
 }
 
+// Angka status dari backend. Hanya callback yang berubah tiap tick; sisanya jarang.
+final class MeterStats: ObservableObject {
+    @Published var callbacks: UInt64 = 0
+    @Published var dropouts: UInt64 = 0
+    @Published var bufferFrames: UInt32 = 0
+    @Published var sampleRate: Double = 0
+    @Published var inputLatencyFrames: UInt32 = 0
+    @Published var outputLatencyFrames: UInt32 = 0
+}
+
 // MARK: - Controller
 
 final class EngineController: ObservableObject {
     let meters = Meters()
+    let stats = MeterStats()
+    let clips = ClipLights()
+    // Peak hold disimpan di sini, bukan di Meters, supaya terus dihitung walau meter tidak dipublikasikan.
+    private var holdIn: [Float] = []
+    private var holdOut: [Float] = []
     @Published var deviceName = "Maono ProStudio 2x2"
     @Published var autoReconnect: Bool = UserDefaults.standard.bool(forKey: "autoReconnect") {
         didSet { UserDefaults.standard.set(autoReconnect, forKey: "autoReconnect") }
@@ -627,10 +640,12 @@ final class EngineController: ObservableObject {
         outNames = (0..<outputs).map { defaultOutLabel($0) }
         meters.inDB = Array(repeating: -120, count: inputs)
         meters.outDB = Array(repeating: -120, count: outputs)
-        meters.inHold = meters.inDB
-        meters.outHold = meters.outDB
-        meters.inClip = Array(repeating: false, count: inputs)
-        meters.outClip = Array(repeating: false, count: outputs)
+        holdIn = meters.inDB
+        holdOut = meters.outDB
+        meters.inHold = holdIn
+        meters.outHold = holdOut
+        clips.inClip = Array(repeating: false, count: inputs)
+        clips.outClip = Array(repeating: false, count: outputs)
         fx = Array(repeating: ChannelFx(), count: inputs)
         outFx = Array(repeating: LimiterFx(), count: outputs)
         currentPreset = ""
@@ -1257,19 +1272,29 @@ final class EngineController: ObservableObject {
 
         let newIn = (0..<inputs).map { toDB(inP[$0]) }
         let newOut = (0..<outputs).map { toDB(outP[$0]) }
-        meters.inDB = newIn
-        meters.outDB = newOut
         // Peak hold turun 5 dB per detik. Clip menyala saat level ≥ −0,5 dBFS dan tetap sampai dihapus.
-        meters.inHold = zip(newIn, meters.inHold).map { max($0, $1 - 0.5) }
-        meters.outHold = zip(newOut, meters.outHold).map { max($0, $1 - 0.5) }
-        meters.inClip = zip(newIn, meters.inClip).map { $0 >= -0.5 || $1 }
-        meters.outClip = zip(newOut, meters.outClip).map { $0 >= -0.5 || $1 }
-        meters.callbacks = st.callbacks
-        meters.dropouts = st.dropouts
-        meters.bufferFrames = st.bufferFrames
-        meters.sampleRate = st.sampleRate
-        meters.inputLatencyFrames = st.inputLatencyFrames
-        meters.outputLatencyFrames = st.outputLatencyFrames
+        // Dihitung di setiap tick, termasuk saat jendela tertutup, supaya clip yang terjadi tidak terlewat.
+        holdIn = zip(newIn, holdIn).map { max($0, $1 - 0.5) }
+        holdOut = zip(newOut, holdOut).map { max($0, $1 - 0.5) }
+        let clipIn = zip(newIn, clips.inClip).map { $0 >= -0.5 || $1 }
+        let clipOut = zip(newOut, clips.outClip).map { $0 >= -0.5 || $1 }
+        if clips.inClip != clipIn { clips.inClip = clipIn }
+        if clips.outClip != clipOut { clips.outClip = clipOut }
+
+        // Meter tidak perlu digambar saat jendela tidak terlihat (minimize, tertutup, atau ditutupi jendela lain).
+        // Nilai yang sama juga tidak dipublikasikan ulang, jadi saat diam tidak ada render sama sekali.
+        if NSApp.occlusionState.contains(.visible) {
+            if meters.inDB != newIn { meters.inDB = newIn }
+            if meters.outDB != newOut { meters.outDB = newOut }
+            if meters.inHold != holdIn { meters.inHold = holdIn }
+            if meters.outHold != holdOut { meters.outHold = holdOut }
+        }
+        stats.callbacks = st.callbacks
+        if stats.dropouts != st.dropouts { stats.dropouts = st.dropouts }
+        if stats.bufferFrames != st.bufferFrames { stats.bufferFrames = st.bufferFrames }
+        if stats.sampleRate != st.sampleRate { stats.sampleRate = st.sampleRate }
+        if stats.inputLatencyFrames != st.inputLatencyFrames { stats.inputLatencyFrames = st.inputLatencyFrames }
+        if stats.outputLatencyFrames != st.outputLatencyFrames { stats.outputLatencyFrames = st.outputLatencyFrames }
     }
 
     // MARK: - Binding peran
@@ -1518,8 +1543,8 @@ final class EngineController: ObservableObject {
         lines.append("VC 1/2: \(useVirtual), VC 3/4: \(useVirtual2), Loopback 1/2: \(useVirtual3)")
         lines.append("Input: \(inputs) (fisik \(physIn)), Output: \(outputs) (fisik \(physOut))")
         lines.append("Status: \(status)")
-        lines.append("Sample rate: \(meters.sampleRate) Hz, buffer: \(meters.bufferFrames) frame")
-        lines.append("Callback: \(meters.callbacks), dropout: \(meters.dropouts)")
+        lines.append("Sample rate: \(stats.sampleRate) Hz, buffer: \(stats.bufferFrames) frame")
+        lines.append("Callback: \(stats.callbacks), dropout: \(stats.dropouts)")
         lines.append("")
         lines.append("Peran (binding):")
         for b in currentBindings() {

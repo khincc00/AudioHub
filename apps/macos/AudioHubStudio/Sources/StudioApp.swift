@@ -22,6 +22,8 @@ struct AudioHubStudioApp: App {
             ContentView()
                 .environmentObject(engine)
                 .environmentObject(engine.meters)
+                .environmentObject(engine.stats)
+                .environmentObject(engine.clips)
                 .frame(minWidth: 1120, minHeight: 720)
                 .preferredColorScheme(AppearanceMode(rawValue: appearance)?.colorScheme)
                 .environment(\.fxChainHost, FxChainHost(

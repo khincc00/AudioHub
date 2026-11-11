@@ -2,7 +2,7 @@
 
 Routing audio untuk macOS: matriks routing per pasangan stereo, gain dan mute, pan, solo, meter, scene, efek per input (gate, EQ, kompresor, delay, plugin Audio Unit, dan plugin VST2 dengan parameter yang bisa diatur), penangkapan audio per aplikasi dengan opsi isolasi (macOS 14.4 ke atas), dan driver perangkat virtual AVHub v2 yang ikut dipasang. Tiga pasangan virtual: VC 1/2, VC 3/4, dan Loopback 1/2. Antarmuka tersedia dalam Bahasa Inggris (default) dan Bahasa Indonesia. Tidak terkunci ke merek hardware tertentu.
 
-- Versi aplikasi: **1.0.0** (build 1)
+- Versi aplikasi: **1.1.0** (build 2)
 - Driver perangkat virtual: **AVHub v2** (versi 1.0.0, build 1)
 - Lisensi: [LICENSE](LICENSE), berlaku untuk aplikasi dan driver
 

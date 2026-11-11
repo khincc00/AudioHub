@@ -159,6 +159,8 @@ struct AudioHubApp: App {
                 .id(language)
                 .environmentObject(engine)
                 .environmentObject(engine.meters)
+                .environmentObject(engine.stats)
+                .environmentObject(engine.clips)
                 .frame(minWidth: 1120, minHeight: 720)
                 .preferredColorScheme(AppearanceMode(rawValue: appearance)?.colorScheme)
                 .onAppear {
@@ -179,6 +181,8 @@ func writeSnapshot(engine: EngineController, path: String) {
     let view = ContentView()
         .environmentObject(engine)
         .environmentObject(engine.meters)
+        .environmentObject(engine.stats)
+        .environmentObject(engine.clips)
         .frame(width: 1240, height: 780)
         .preferredColorScheme(.dark)
     let renderer = ImageRenderer(content: view)
@@ -710,7 +714,8 @@ struct OutputPairStrip: View {
 // Pengaturan perangkat dan parameter audio, setara ASIO Settings di Routing Center.
 struct DeviceSettingsSection: View {
     @EnvironmentObject var engine: EngineController
-    @EnvironmentObject var meters: Meters
+    // Daftar aplikasi diperbarui berkala di luar body. Body tidak memanggil enumerasi CoreAudio setiap render.
+    @State private var apps: [AudioProcess] = []
 
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
@@ -752,7 +757,6 @@ struct DeviceSettingsSection: View {
                 Text(L10n.t("Pilih aplikasi yang audionya dijadikan sumber input. Berlaku setelah Buka. Saat pertama kali, macOS meminta izin Audio Capture."))
                     .font(.caption2)
                     .foregroundStyle(.secondary)
-                let apps = engine.audioProcesses()
                 if apps.isEmpty {
                     Text(L10n.t("Belum ada aplikasi yang memutar audio."))
                         .font(.caption)
@@ -798,10 +802,15 @@ struct DeviceSettingsSection: View {
             Divider()
 
             row(L10n.t("Status"), engine.running ? L10n.t("Berjalan") : (engine.isOpen ? L10n.t("Berhenti") : L10n.t("Belum dibuka")))
-            row(L10n.t("Sample rate"), meters.sampleRate > 0 ? String(format: "%.0f Hz", meters.sampleRate) : "—")
-            row(L10n.t("Buffer"), meters.bufferFrames > 0 ? "\(meters.bufferFrames) frame" : "—")
-            row(L10n.t("Latensi input"), latencyText(meters.inputLatencyFrames, meters.sampleRate))
-            row(L10n.t("Latensi output"), latencyText(meters.outputLatencyFrames, meters.sampleRate))
+            DeviceFormatRows()
+        }
+        .task {
+            // Enumerasi proses audio cukup beberapa kali per detik. Hanya disimpan jika daftarnya berubah.
+            while !Task.isCancelled {
+                let next = engine.audioProcesses()
+                if next != apps { apps = next }
+                try? await Task.sleep(for: .seconds(3))
+            }
         }
     }
 
@@ -830,6 +839,29 @@ struct DeviceSettingsSection: View {
             content()
                 .labelsHidden()
                 .frame(maxWidth: .infinity, alignment: .leading)
+        }
+    }
+
+    private func row(_ label: String, _ value: String) -> some View {
+        HStack {
+            Text(label).font(.caption).foregroundStyle(.secondary)
+            Spacer()
+            Text(value).font(.caption.monospacedDigit())
+        }
+    }
+}
+
+// Sample rate, buffer, dan latensi. Satu-satunya bagian yang membaca Meters, dipisah supaya
+// pembaruan meter tidak menghitung ulang seluruh pengaturan perangkat.
+struct DeviceFormatRows: View {
+    @EnvironmentObject var stats: MeterStats
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            row(L10n.t("Sample rate"), stats.sampleRate > 0 ? String(format: "%.0f Hz", stats.sampleRate) : "—")
+            row(L10n.t("Buffer"), stats.bufferFrames > 0 ? "\(stats.bufferFrames) frame" : "—")
+            row(L10n.t("Latensi input"), latencyText(stats.inputLatencyFrames, stats.sampleRate))
+            row(L10n.t("Latensi output"), latencyText(stats.outputLatencyFrames, stats.sampleRate))
         }
     }
 
@@ -1054,7 +1086,6 @@ func latencyText(_ frames: UInt32, _ rate: Double) -> String {
 
 struct DevicePanel: View {
     @EnvironmentObject var engine: EngineController
-    @EnvironmentObject var meters: Meters
 
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
@@ -1112,18 +1143,19 @@ struct DevicePanel: View {
 
 struct DiagnosticsPanel: View {
     @EnvironmentObject var engine: EngineController
-    @EnvironmentObject var meters: Meters
+    @EnvironmentObject var stats: MeterStats
+    @EnvironmentObject var clips: ClipLights
 
     var body: some View {
-        let clips = meters.inClip.filter { $0 }.count + meters.outClip.filter { $0 }.count
+        let clipCount = clips.inClip.filter { $0 }.count + clips.outClip.filter { $0 }.count
         VStack(alignment: .leading, spacing: 14) {
             VStack(alignment: .leading, spacing: 8) {
                 SectionTitle(L10n.t("Ringkasan"))
                 row(L10n.t("Engine"), engine.running ? L10n.t("Berjalan") : L10n.t("Berhenti"))
                 row(L10n.t("Perangkat"), engine.isOpen ? "Terbuka" : "—")
                 row(L10n.t("Scene aktif"), engine.currentPreset.isEmpty ? "tanpa preset" : engine.currentPreset)
-                row(L10n.t("Clip"), "\(clips)")
-                row(L10n.t("Dropout"), "\(meters.dropouts)")
+                row(L10n.t("Clip"), "\(clipCount)")
+                row(L10n.t("Dropout"), "\(stats.dropouts)")
                 row(L10n.t("Solo"), engine.soloInputs.isEmpty ? "—" : L10n.f("%d kanal", engine.soloInputs.count))
                 row(L10n.t("Rekaman"), engine.recordingOutput == nil ? "—" : "berjalan")
             }
@@ -1494,7 +1526,7 @@ struct OutputMeter: View {
 struct ClipDot: View {
     var index: Int? = nil
     var output: Int? = nil
-    @EnvironmentObject var meters: Meters
+    @EnvironmentObject var clips: ClipLights
 
     init(index: Int) { self.index = index }
     init(output: Int) { self.output = output }
@@ -1505,14 +1537,14 @@ struct ClipDot: View {
             .fill(on ? Style.danger : Color.white.opacity(0.10))
             .frame(width: 7, height: 7)
             .onTapGesture {
-                meters.clearClip(input: index, output: output)
+                clips.clearClip(input: index, output: output)
             }
             .help(L10n.t("Clip. Klik untuk menghapus"))
     }
 
     private var isOn: Bool {
-        if let i = index { return i < meters.inClip.count && meters.inClip[i] }
-        if let j = output { return j < meters.outClip.count && meters.outClip[j] }
+        if let i = index { return i < clips.inClip.count && clips.inClip[i] }
+        if let j = output { return j < clips.outClip.count && clips.outClip[j] }
         return false
     }
 }
@@ -1618,17 +1650,17 @@ struct VerticalFader: View {
 
 // Bilah status: buffer, callback, dan dropout.
 struct StatusMetrics: View {
-    @EnvironmentObject var meters: Meters
+    @EnvironmentObject var stats: MeterStats
 
     var body: some View {
         HStack(spacing: 12) {
-            metric(L10n.t("Buffer"), meters.bufferFrames > 0 ? "\(meters.bufferFrames)" : "—")
-            metric(L10n.t("Callback"), "\(meters.callbacks)")
+            metric(L10n.t("Buffer"), stats.bufferFrames > 0 ? "\(stats.bufferFrames)" : "—")
+            metric(L10n.t("Callback"), "\(stats.callbacks)")
             HStack(spacing: 4) {
                 Text(L10n.t("Dropout")).font(.caption2).foregroundStyle(.secondary)
-                Text("\(meters.dropouts)")
+                Text("\(stats.dropouts)")
                     .font(.caption.monospacedDigit().weight(.semibold))
-                    .foregroundStyle(meters.dropouts > 0 ? Style.danger : .primary)
+                    .foregroundStyle(stats.dropouts > 0 ? Style.danger : .primary)
             }
         }
     }
